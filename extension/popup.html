@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MangaStream</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="header">
+    <span class="logo">MangaStream</span>
+    <span id="statusDot" class="status-dot off" title="Backend status"></span>
+  </div>
+
+  <div class="controls">
+    <button id="toggleBtn" class="primary">Start Reading</button>
+    <button id="testBtn" class="secondary">Test Backend</button>
+  </div>
+
+  <details open>
+    <summary>Backend</summary>
+    <label>Backend URL
+      <input id="backendUrl" type="text" placeholder="http://127.0.0.1:8000" />
+    </label>
+    <label>Inactivity timeout (minutes)
+      <input id="inactivityMinutes" type="number" min="1" max="120" />
+    </label>
+  </details>
+
+  <details>
+    <summary>Providers &amp; Routing (BYOM)</summary>
+
+    <div class="group">
+      <span class="group-title">API Keys</span>
+      <label>Google AI Studio
+        <input id="key_google" type="password" placeholder="AIza..." />
+      </label>
+      <label>OpenRouter
+        <input id="key_openrouter" type="password" placeholder="sk-or-v1-..." />
+      </label>
+      <label>NVIDIA NIM
+        <input id="key_nvidia" type="password" placeholder="nvapi-..." />
+      </label>
+    </div>
+
+    <div class="group">
+      <span class="group-title">Routing</span>
+      <label>Vision / OCR
+        <select id="route_vision">
+          <option value="google_ai_studio">Google AI Studio</option>
+          <option value="nvidia_nim">NVIDIA NIM</option>
+        </select>
+      </label>
+      <label>Translation
+        <select id="route_translation">
+          <option value="google_ai_studio">Google AI Studio</option>
+          <option value="openrouter">OpenRouter</option>
+          <option value="nvidia_nim">NVIDIA NIM</option>
+        </select>
+      </label>
+      <label>Cleaning (text removal)
+        <select id="route_cleaning">
+          <option value="local_inpaint">Local (fast, free)</option>
+          <option value="nvidia_nim">NVIDIA NIM (AI inpaint)</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="group">
+      <span class="group-title">Models</span>
+      <label>OpenRouter model
+        <input id="model_openrouter" type="text" placeholder="anthropic/claude-3.5-sonnet" />
+      </label>
+      <label>Google model
+        <input id="model_google" type="text" placeholder="gemini-2.0-flash" />
+      </label>
+    </div>
+
+    <button id="saveCfg" class="primary full">Save Settings</button>
+    <p id="saveMsg" class="msg"></p>
+  </details>
+
+  <script src="popup.js"></script>
+</body>
+</html>

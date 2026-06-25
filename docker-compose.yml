@@ -1,0 +1,15 @@
+services:
+  mangastream-backend:
+    build: ./backend
+    container_name: mangastream-backend
+    ports:
+      - "8000:8000"
+    volumes:
+      # Persist the user's config (API keys, routing) across container restarts.
+      - ./backend/config.json:/app/config.json
+      # Let users drop their own manga font without rebuilding the image.
+      - ./backend/fonts:/app/fonts
+    environment:
+      - MS_HOST=0.0.0.0
+      - MS_PORT=8000
+    restart: unless-stopped

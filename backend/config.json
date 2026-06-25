@@ -1,0 +1,34 @@
+{
+  "api_keys": {
+    "google_ai_studio": "",
+    "openrouter": "",
+    "nvidia_nim": "",
+    "openai_compatible": ""
+  },
+  "routing": {
+    "vision_and_ocr": "google_ai_studio",
+    "translation": "google_ai_studio",
+    "cleaning": "local_inpaint"
+  },
+  "models": {
+    "google_vision_model": "gemini-2.0-flash",
+    "google_translation_model": "gemini-2.0-flash",
+    "openrouter_model": "anthropic/claude-3.5-sonnet",
+    "nvidia_vision_model": "nv-stable-diffusion-inpainting",
+    "openai_compatible_model": "gpt-4o"
+  },
+  "endpoints": {
+    "openai_compatible_base_url": "https://api.openai.com/v1"
+  },
+  "typesetting": {
+    "font_file": "fonts/comic.ttf",
+    "max_font_size": 32,
+    "min_font_size": 10,
+    "text_color": "#000000",
+    "line_spacing": 1.1
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8000
+  }
+}

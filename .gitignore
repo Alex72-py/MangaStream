@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Secrets / local config with API keys
+backend/config.local.json
+.env
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs / temp
+*.log
+/tmp/
+
+# Test artifacts (keep docs/ sample images for the README)
+backend/*.tmp
