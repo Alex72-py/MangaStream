@@ -1,5 +1,6 @@
 /* MangaStream content script
- * --------------------------
+ * ----------------------------
+ * - Detects manga/manhua pages (Japanese/Chinese) before prompting.
  * - Asks once whether to activate live translation on the current page.
  * - Pre-translates images BEFORE they scroll into view (IntersectionObserver).
  * - Sends images to the local backend as base64 (no file ever downloaded).
@@ -23,7 +24,7 @@
   let inFlight = 0;
   const queue = [];
 
-  // ----------------------------- Settings ------------------------------ //
+  // ---------------------------- Settings ----------------------------- //
   function loadSettings() {
     return new Promise((resolve) => {
       try {
@@ -45,7 +46,41 @@
     });
   }
 
-  // --------------------------- Activation UI --------------------------- //
+  // ------------------- Manga/Manhua page detection ------------------- //
+  function hasMangaContent() {
+    // Signal 1: HTML lang attribute — strongest signal
+    const lang = (document.documentElement.lang || "").toLowerCase();
+    if (/^(ja|zh|ko)/.test(lang)) return true;
+
+    // Signal 2: Content-Language meta tag
+    const metaLang = document.querySelector('meta[http-equiv="content-language"]');
+    if (metaLang && /^(ja|zh|ko)/i.test(metaLang.getAttribute("content") || "")) return true;
+
+    // Signal 3: Significant CJK characters in visible page text (titles, nav, captions)
+    // Japanese hiragana/katakana + CJK unified ideographs (Chinese/Japanese/Korean characters)
+    const bodyText = (document.body && document.body.innerText) || "";
+    const cjkMatches = bodyText.match(/[\u3040-\u30FF\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF]/g);
+    if (cjkMatches && cjkMatches.length > 30) return true;
+
+    // Signal 4: Manga-related URL keywords + at least 2 large candidate images
+    // (weakest signal — both conditions must hold)
+    const url = window.location.href.toLowerCase();
+    const isMangaUrl = /manga|manhua|manhwa|webtoon|comic|chapter|read/.test(url);
+    if (isMangaUrl) {
+      let largeImgCount = 0;
+      for (const img of document.querySelectorAll("img")) {
+        const w = img.naturalWidth || img.width || parseInt(img.getAttribute("width") || "0", 10);
+        const h = img.naturalHeight || img.height || parseInt(img.getAttribute("height") || "0", 10);
+        if (w >= minWidth || h >= minHeight) {
+          if (++largeImgCount >= 2) return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  // -------------------------- Activation UI ------------------------- //
   function showPrompt(message) {
     if (document.getElementById("ms-prompt")) return;
     const wrap = document.createElement("div");
@@ -77,10 +112,10 @@
     setTimeout(() => t.remove(), ms);
   }
 
-  // ----------------------------- Activation ---------------------------- //
+  // -------------------------- Activation ----------------------------- //
   function activate() {
     isActive = true;
-    showToast("MangaStream active — translating as you read.");
+    showToast("MangaStream active \u2014 translating as you read.");
     startObserving();
     resetInactivityTimer();
   }
@@ -91,14 +126,14 @@
     if (askAgain) showPrompt("Are you still reading? Reactivate MangaStream?");
   }
 
-  // ------------------------- Inactivity tracking ----------------------- //
+  // -------------------------- Inactivity tracking -------------------- //
   function resetInactivityTimer() {
     if (!isActive) return;
     clearTimeout(inactivityTimer);
     inactivityTimer = setTimeout(() => deactivate(true), inactivityLimitMs);
   }
 
-  // --------------------------- Image scanning -------------------------- //
+  // -------------------------- Image scanning ------------------------- //
   function isCandidate(img) {
     const w = img.naturalWidth || img.width;
     const h = img.naturalHeight || img.height;
@@ -142,7 +177,7 @@
     mo.observe(document.body, { childList: true, subtree: true });
   }
 
-  // ----------------------- Translation queue --------------------------- //
+  // --------------------- Translation queue -------------------------- //
   function enqueue(img) {
     queue.push(img);
     pump();
@@ -204,12 +239,12 @@
     }
   }
 
-  // ------------------------- Activity listeners ------------------------ //
+  // ----------------------- Activity listeners ----------------------- //
   ["scroll", "mousemove", "keydown", "touchstart"].forEach((evt) =>
     window.addEventListener(evt, resetInactivityTimer, { passive: true })
   );
 
-  // ------------------------ Popup message bridge ----------------------- //
+  // ----------------------- Popup message bridge --------------------- //
   chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
     if (req.action === "activate") {
       activate();
@@ -224,12 +259,15 @@
     return true;
   });
 
-  // ------------------------------- Boot -------------------------------- //
+  // -------------------------------- Boot --------------------------------- //
   loadSettings().then(() => {
-    // Slight delay so the page's own images finish laying out.
-    setTimeout(
-      () => showPrompt("MangaStream detected manga/manhua. Activate live translation?"),
-      1200
-    );
+    // Wait for page images to finish laying out, then check if this looks
+    // like a Japanese/Chinese manga or manhua page before showing the prompt.
+    // Silent on normal English webpages.
+    setTimeout(() => {
+      if (hasMangaContent()) {
+        showPrompt("MangaStream detected manga/manhua. Activate live translation?");
+      }
+    }, 1200);
   });
 })();
