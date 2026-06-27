@@ -103,7 +103,9 @@ def _run_translation(texts, config: dict):
             texts, keys["openrouter"], models["openrouter_model"]
         )
     if provider == "nvidia_nim":
-        return nvidia_api.translate(texts, keys["nvidia_nim"], models["nvidia_vision_model"])
+        return nvidia_api.translate(
+            texts, keys["nvidia_nim"], models.get("nvidia_translation_model", "meta/llama-3.1-70b-instruct")
+        )
     if provider == "openai_compatible":
         return openai_compatible.translate(
             texts,

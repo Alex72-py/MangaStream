@@ -23,6 +23,8 @@ const els = {
   route_cleaning: $("route_cleaning"),
   model_openrouter: $("model_openrouter"),
   model_google: $("model_google"),
+  model_nvidia_vision: $("model_nvidia_vision"),
+  model_nvidia_translation: $("model_nvidia_translation"),
 };
 
 let active = false;
@@ -51,6 +53,8 @@ function loadLocal() {
       if (res.models) {
         els.model_openrouter.value = res.models.openrouter_model || "";
         els.model_google.value = res.models.google_vision_model || "";
+        els.model_nvidia_vision.value = res.models.nvidia_vision_model || "";
+        els.model_nvidia_translation.value = res.models.nvidia_translation_model || "";
       }
     }
   );
@@ -83,6 +87,8 @@ async function saveSettings() {
       openrouter_model: els.model_openrouter.value,
       google_vision_model: els.model_google.value,
       google_translation_model: els.model_google.value,
+      nvidia_vision_model: els.model_nvidia_vision.value,
+      nvidia_translation_model: els.model_nvidia_translation.value,
     },
   };
   chrome.storage.local.set(localCfg);

@@ -33,6 +33,7 @@ DEFAULT_CONFIG = {
         "google_translation_model": "gemini-2.0-flash",
         "openrouter_model": "anthropic/claude-3.5-sonnet",
         "nvidia_vision_model": "nv-stable-diffusion-inpainting",
+        "nvidia_translation_model": "meta/llama-3.1-405b-instruct",
         "openai_compatible_model": "gpt-4o-mini",
     },
     "endpoints": {
