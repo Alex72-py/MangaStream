@@ -1,273 +1,235 @@
-/* MangaStream content script
- * ----------------------------
- * - Detects manga/manhua pages (Japanese/Chinese) before prompting.
- * - Asks once whether to activate live translation on the current page.
- * - Pre-translates images BEFORE they scroll into view (IntersectionObserver).
- * - Sends images to the local backend as base64 (no file ever downloaded).
- * - Swaps the image in-place when the translation returns.
- * - Sleeps after N minutes of inactivity and politely asks again.
+/* MangaStream v2 — content script
+ * Fixes:
+ *   - Issue 5: CORS/taint bypass — background fetches image data,
+ *     no canvas.toDataURL on cross-origin images
+ *   - Issue 2: Per-image 60s timeout prevents queue stalls
  */
-
 (() => {
   "use strict";
 
-  let isActive = false;
-  let backendUrl = "http://127.0.0.1:8000";
-  let inactivityLimitMs = 15 * 60 * 1000; // default 15 min
-  let minWidth = 300;
-  let minHeight = 400;
-  let lookaheadPx = 2000;
-  let concurrency = 2;
+  let isActive  = false;
+  let pipeline  = null;
+  let apiKeys   = {};
+  let observer  = null;
+  const processed = new WeakSet();
+  const overlays   = new WeakMap(); // img -> canvas
 
-  let inactivityTimer = null;
-  let observer = null;
-  let inFlight = 0;
-  const queue = [];
-
-  // ---------------------------- Settings ----------------------------- //
-  function loadSettings() {
-    return new Promise((resolve) => {
-      try {
-        chrome.storage.local.get(
-          ["backendUrl", "inactivityMinutes", "minWidth", "minHeight", "lookaheadPx", "concurrency"],
-          (res) => {
-            if (res.backendUrl) backendUrl = res.backendUrl;
-            if (res.inactivityMinutes) inactivityLimitMs = res.inactivityMinutes * 60 * 1000;
-            if (res.minWidth) minWidth = res.minWidth;
-            if (res.minHeight) minHeight = res.minHeight;
-            if (res.lookaheadPx) lookaheadPx = res.lookaheadPx;
-            if (res.concurrency) concurrency = res.concurrency;
-            resolve();
-          }
-        );
-      } catch (e) {
-        resolve();
-      }
+  // ── Config ───────────────────────────────────────────────────
+  function loadConfig() {
+    chrome.storage.local.get(null, (cfg) => {
+      pipeline = cfg.pipeline || null;
+      apiKeys  = {
+        google:     cfg.key_google     || "",
+        openrouter: cfg.key_openrouter || "",
+        nvidia:     cfg.key_nvidia     || "",
+      };
     });
   }
+  loadConfig();
+  chrome.storage.onChanged.addListener(loadConfig);
 
-  // ------------------- Manga/Manhua page detection ------------------- //
-  function hasMangaContent() {
-    // Signal 1: HTML lang attribute — strongest signal
-    const lang = (document.documentElement.lang || "").toLowerCase();
-    if (/^(ja|zh|ko)/.test(lang)) return true;
-
-    // Signal 2: Content-Language meta tag
-    const metaLang = document.querySelector('meta[http-equiv="content-language"]');
-    if (metaLang && /^(ja|zh|ko)/i.test(metaLang.getAttribute("content") || "")) return true;
-
-    // Signal 3: Significant CJK characters in visible page text (titles, nav, captions)
-    // Japanese hiragana/katakana + CJK unified ideographs (Chinese/Japanese/Korean characters)
-    const bodyText = (document.body && document.body.innerText) || "";
-    const cjkMatches = bodyText.match(/[\u3040-\u30FF\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF]/g);
-    if (cjkMatches && cjkMatches.length > 30) return true;
-
-    // Signal 4: Manga-related URL keywords + at least 2 large candidate images
-    // (weakest signal — both conditions must hold)
-    const url = window.location.href.toLowerCase();
-    const isMangaUrl = /manga|manhua|manhwa|webtoon|comic|chapter|read/.test(url);
-    if (isMangaUrl) {
-      let largeImgCount = 0;
-      for (const img of document.querySelectorAll("img")) {
-        const w = img.naturalWidth || img.width || parseInt(img.getAttribute("width") || "0", 10);
-        const h = img.naturalHeight || img.height || parseInt(img.getAttribute("height") || "0", 10);
-        if (w >= minWidth || h >= minHeight) {
-          if (++largeImgCount >= 2) return true;
-        }
-      }
-    }
-
-    return false;
-  }
-
-  // -------------------------- Activation UI ------------------------- //
-  function showPrompt(message) {
-    if (document.getElementById("ms-prompt")) return;
-    const wrap = document.createElement("div");
-    wrap.id = "ms-prompt";
-    wrap.className = "ms-prompt";
-    wrap.innerHTML = `
-      <div class="ms-prompt-card">
-        <div class="ms-prompt-logo">MangaStream</div>
-        <p class="ms-prompt-text">${message}</p>
-        <div class="ms-prompt-actions">
-          <button id="ms-start" class="ms-btn ms-btn-go">Start Reading</button>
-          <button id="ms-close" class="ms-btn ms-btn-no">Not Now</button>
-        </div>
-      </div>`;
-    document.body.appendChild(wrap);
-
-    document.getElementById("ms-start").addEventListener("click", () => {
-      wrap.remove();
-      activate();
-    });
-    document.getElementById("ms-close").addEventListener("click", () => wrap.remove());
-  }
-
-  function showToast(text, ms = 2500) {
-    const t = document.createElement("div");
-    t.className = "ms-toast";
-    t.textContent = text;
-    document.body.appendChild(t);
-    setTimeout(() => t.remove(), ms);
-  }
-
-  // -------------------------- Activation ----------------------------- //
-  function activate() {
-    isActive = true;
-    showToast("MangaStream active \u2014 translating as you read.");
-    startObserving();
-    resetInactivityTimer();
-  }
-
-  function deactivate(askAgain) {
-    isActive = false;
-    if (observer) observer.disconnect();
-    if (askAgain) showPrompt("Are you still reading? Reactivate MangaStream?");
-  }
-
-  // -------------------------- Inactivity tracking -------------------- //
-  function resetInactivityTimer() {
-    if (!isActive) return;
-    clearTimeout(inactivityTimer);
-    inactivityTimer = setTimeout(() => deactivate(true), inactivityLimitMs);
-  }
-
-  // -------------------------- Image scanning ------------------------- //
-  function isCandidate(img) {
-    const w = img.naturalWidth || img.width;
-    const h = img.naturalHeight || img.height;
-    return w >= minWidth || h >= minHeight;
-  }
-
-  function startObserving() {
-    if (observer) observer.disconnect();
-    observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (!isActive) return;
-          const img = entry.target;
-          if (entry.isIntersecting && !img.dataset.msState) {
-            img.dataset.msState = "queued";
-            enqueue(img);
-          }
-        });
-      },
-      { rootMargin: `${lookaheadPx}px 0px ${lookaheadPx}px 0px` }
-    );
-
-    document.querySelectorAll("img").forEach((img) => {
-      if (isCandidate(img)) observer.observe(img);
-    });
-
-    // Watch for lazily-added images (infinite scroll readers).
-    const mo = new MutationObserver((mutations) => {
-      if (!isActive) return;
-      mutations.forEach((m) => {
-        m.addedNodes.forEach((node) => {
-          if (node.tagName === "IMG" && isCandidate(node)) observer.observe(node);
-          else if (node.querySelectorAll) {
-            node.querySelectorAll("img").forEach((img) => {
-              if (isCandidate(img)) observer.observe(img);
-            });
-          }
-        });
-      });
-    });
-    mo.observe(document.body, { childList: true, subtree: true });
-  }
-
-  // --------------------- Translation queue -------------------------- //
-  function enqueue(img) {
-    queue.push(img);
-    pump();
-  }
-
-  function pump() {
-    while (inFlight < concurrency && queue.length > 0) {
-      const img = queue.shift();
-      translateImage(img);
-    }
-  }
-
-  function imageToBase64(img) {
-    const canvas = document.createElement("canvas");
-    canvas.width = img.naturalWidth || img.width;
-    canvas.height = img.naturalHeight || img.height;
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(img, 0, 0);
-    return canvas.toDataURL("image/jpeg", 0.92);
-  }
-
-  async function translateImage(img) {
-    inFlight++;
-    img.dataset.msState = "processing";
-    const prevFilter = img.style.filter;
-    img.style.filter = "blur(4px)";
-    img.style.transition = "filter 0.3s ease";
-
-    try {
-      let base64;
-      try {
-        base64 = imageToBase64(img);
-      } catch (e) {
-        // Cross-origin canvas taint: fall back to sending the URL to the backend.
-        base64 = null;
-      }
-
-      const body = base64 ? { image_data: base64 } : { image_url: img.src };
-      const resp = await fetch(`${backendUrl}/translate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-
-      if (!resp.ok) throw new Error(`Backend ${resp.status}`);
-      const data = await resp.json();
-      if (data.translated_image) {
-        img.src = data.translated_image;
-        img.removeAttribute("srcset"); // prevent the browser re-swapping the original
-      }
-      img.dataset.msState = "done";
-    } catch (err) {
-      console.warn("[MangaStream] translate failed:", err.message);
-      img.dataset.msState = ""; // allow retry on next intersection
-    } finally {
-      img.style.filter = prevFilter || "none";
-      inFlight--;
-      pump();
-    }
-  }
-
-  // ----------------------- Activity listeners ----------------------- //
-  ["scroll", "mousemove", "keydown", "touchstart"].forEach((evt) =>
-    window.addEventListener(evt, resetInactivityTimer, { passive: true })
-  );
-
-  // ----------------------- Popup message bridge --------------------- //
-  chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
-    if (req.action === "activate") {
-      activate();
-      sendResponse({ ok: true });
-    } else if (req.action === "deactivate") {
-      deactivate(false);
-      showToast("MangaStream paused.");
-      sendResponse({ ok: true });
-    } else if (req.action === "status") {
-      sendResponse({ active: isActive });
-    }
-    return true;
+  // ── Toggle ──────────────────────────────────────────────────
+  window.addEventListener("mangastream:toggle", () => {
+    isActive = !isActive;
+    if (isActive) startObserver();
+    else stopObserver();
   });
 
-  // -------------------------------- Boot --------------------------------- //
-  loadSettings().then(() => {
-    // Wait for page images to finish laying out, then check if this looks
-    // like a Japanese/Chinese manga or manhua page before showing the prompt.
-    // Silent on normal English webpages.
-    setTimeout(() => {
-      if (hasMangaContent()) {
-        showPrompt("MangaStream detected manga/manhua. Activate live translation?");
+  // ── IntersectionObserver ────────────────────────────────────
+  function startObserver() {
+    observer = new IntersectionObserver(onVisible, {
+      rootMargin: "300px",
+      threshold:  0.01,
+    });
+    document.querySelectorAll("img").forEach(img => observer.observe(img));
+
+    const mutObs = new MutationObserver((muts) => {
+      muts.forEach(m => m.addedNodes.forEach(n => {
+        if (n.tagName === "IMG") observer.observe(n);
+        else n.querySelectorAll?.("img").forEach(i => observer.observe(i));
+      }));
+    });
+    mutObs.observe(document.body, { childList: true, subtree: true });
+  }
+
+  function stopObserver() {
+    observer?.disconnect();
+    observer = null;
+    document.querySelectorAll("canvas.mangastream-overlay").forEach(c => c.remove());
+  }
+
+  // ── Visible entry ────────────────────────────────────────────
+  function onVisible(entries) {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const img = entry.target;
+      if (processed.has(img) || img.width < 150 || img.height < 150) continue;
+      processed.add(img);
+      observer?.unobserve(img);
+      processImage(img);
+    }
+  }
+
+  // ── Image → base64 (CORS-safe via background fetch) ─────────
+  async function getImageBase64(img) {
+    // Strategy 1: try canvas (works for same-origin)
+    const cv = document.createElement("canvas");
+    cv.width  = img.naturalWidth  || img.width;
+    cv.height = img.naturalHeight || img.height;
+    const ctx = cv.getContext("2d");
+    try {
+      ctx.drawImage(img, 0, 0);
+      return cv.toDataURL("image/png").split(",")[1];
+    } catch (_) {
+      // Tainted canvas (cross-origin) — fall through to background fetch
+    }
+
+    // Strategy 2: ask background to fetch the image bytes
+    const src = img.currentSrc || img.src;
+    if (!src || src.startsWith("data:")) return null;
+
+    return new Promise((resolve) => {
+      chrome.runtime.sendMessage(
+        { type: "fetch_image", url: src },
+        (response) => {
+          if (chrome.runtime.lastError || !response?.b64) {
+            resolve(null);
+          } else {
+            resolve(response.b64);
+          }
+        }
+      );
+    });
+  }
+
+  // ── Process image ────────────────────────────────────────────
+  async function processImage(img) {
+    let b64;
+    try {
+      b64 = await getImageBase64(img);
+    } catch (e) {
+      console.warn("[MangaStream] image capture failed:", e);
+      return;
+    }
+    if (!b64) {
+      console.warn("[MangaStream] could not get base64 for", img.src);
+      return;
+    }
+
+    const imageId = "img-" + Math.random().toString(36).slice(2, 10);
+    const port = chrome.runtime.connect({ name: "mangastream" });
+
+    // Issue 2 fix: 60s timeout per image so queue never stalls
+    const timeout = setTimeout(() => {
+      console.warn("[MangaStream] timeout for", imageId);
+      try { port.disconnect(); } catch {}
+    }, 60_000);
+
+    port.postMessage({
+      type:     "translate",
+      image_id: imageId,
+      image:    b64,
+      config:   pipeline || {},
+      api_keys: apiKeys,
+    });
+
+    port.onMessage.addListener(({ msg }) => {
+      if (!msg || msg.image_id !== imageId) return;
+      clearTimeout(timeout);
+
+      if (msg.type === "result") {
+        if (msg.rendered_image) {
+          swapImage(img, msg.rendered_image);
+        } else {
+          drawOverlay(img, msg.translations || []);
+        }
+        port.disconnect();
+      } else if (msg.type === "error") {
+        console.warn("[MangaStream] error:", msg.message, "fallback:", msg.fallback);
+        port.disconnect();
       }
-    }, 1200);
+    });
+
+    port.onDisconnect.addListener(() => clearTimeout(timeout));
+  }
+
+  // ── Swap image with AI-rendered version ──────────────────────
+  function swapImage(img, b64) {
+    img.src = "data:image/png;base64," + b64;
+  }
+
+  // ── Canvas text overlay ──────────────────────────────────────
+  function drawOverlay(img, translations) {
+    if (!translations.length) return;
+
+    overlays.get(img)?.remove();
+
+    const canvas = document.createElement("canvas");
+    canvas.className = "mangastream-overlay";
+
+    const natW = img.naturalWidth  || img.offsetWidth;
+    const natH = img.naturalHeight || img.offsetHeight;
+    canvas.width  = natW;
+    canvas.height = natH;
+
+    const scX = natW  / (img.naturalWidth  || natW);
+    const scY = natH  / (img.naturalHeight || natH);
+
+    Object.assign(canvas.style, {
+      position:      "absolute",
+      top:           img.offsetTop  + "px",
+      left:          img.offsetLeft + "px",
+      width:         img.offsetWidth  + "px",
+      height:        img.offsetHeight + "px",
+      pointerEvents: "none",
+      zIndex:        "9999",
+    });
+
+    const parent = img.parentElement;
+    if (!parent) return;
+    if (getComputedStyle(parent).position === "static") {
+      parent.style.position = "relative";
+    }
+    parent.appendChild(canvas);
+    overlays.set(img, canvas);
+
+    const ctx = canvas.getContext("2d");
+    for (const box of translations) {
+      const x = (box.x || 0) * scX;
+      const y = (box.y || 0) * scY;
+      const w = (box.width  || 80) * scX;
+      const h = (box.height || 20) * scY;
+      const text = box.translated_text || box.text || "";
+      if (!text) continue;
+
+      ctx.fillStyle = "rgba(255,255,255,0.93)";
+      ctx.fillRect(x, y, w, h);
+
+      let fontSize = Math.min(h * 0.65, w / Math.max(text.length * 0.55, 1), 18);
+      fontSize = Math.max(Math.floor(fontSize), 7);
+      ctx.font = `bold ${fontSize}px "Comic Sans MS", cursive, sans-serif`;
+      ctx.fillStyle = box.color || "#111";
+      ctx.textBaseline = "top";
+
+      const words = text.split(" ");
+      let line = "";
+      let lineY = y + 2;
+      for (const word of words) {
+        const test = line ? line + " " + word : word;
+        if (ctx.measureText(test).width > w - 4 && line) {
+          ctx.fillText(line, x + 2, lineY);
+          lineY += fontSize + 2;
+          line = word;
+          if (lineY + fontSize > y + h) break;
+        } else {
+          line = test;
+        }
+      }
+      if (line && lineY + fontSize <= y + h) ctx.fillText(line, x + 2, lineY);
+    }
+  }
+
+  window.addEventListener("resize", () => {
+    document.querySelectorAll("canvas.mangastream-overlay").forEach(c => c.remove());
   });
 })();
