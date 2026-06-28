@@ -2,9 +2,13 @@
   "manifest_version": 3,
   "name": "MangaStream — Live Manga/Manhua Translator",
   "version": "2.0.0",
-  "description": "Live in-memory JA/ZH → EN manga translation. BYOM: Google AI Studio, OpenRouter, NVIDIA NIM. Multi-stage pipeline: OCR → Translation → Render.",
+  "description": "Live in-memory JA/ZH → EN manga translation. BYOM: Google AI Studio, OpenRouter, NVIDIA NIM.",
   "permissions": ["storage", "activeTab", "scripting"],
-  "host_permissions": ["<all_urls>", "ws://localhost:*", "ws://127.0.0.1:*"],
+  "host_permissions": [
+    "http://localhost/*",
+    "http://127.0.0.1/*",
+    "<all_urls>"
+  ],
   "background": {
     "service_worker": "background.js"
   },

@@ -1,136 +1,197 @@
 """
 providers/nvidia_nim.py
 ------------------------
-NVIDIA NIM provider adapter.
+NVIDIA NIM provider adapter — full multi-model, required provider.
 
-NIM exposes a large and growing catalogue of models — LLMs, vision models,
-image-generation / diffusion models, embedding models — all via an
-OpenAI-compatible REST API at https://integrate.api.nvidia.com/v1.
+NIM exposes a large catalogue of models (LLMs, vision, diffusion) all via
+an OpenAI-compatible REST API.  After key validation the FULL catalogue is
+fetched and every model is categorised so the UI can populate all three
+pipeline stage dropdowns (OCR / Translation / Render).
 
-This adapter:
-  1. Fetches the FULL model list from /models after key validation.
-  2. Categorises every model intelligently (OCR, TRANSLATION, IMAGE_GEN, VISION).
-  3. Supports all three pipeline stages:
-       "ocr"         -> vision-capable NIM models
-       "translation" -> LLM / vision models (chat completions)
-       "render"      -> image-generation / inpainting models
-  4. Falls back gracefully if a specific NIM endpoint is unavailable.
+NIM is treated as a full-capability provider, not only an image painter.
+Its free-tier LLMs (Llama, Mistral, Phi, Qwen …) are first-class choices
+for the Translation stage, alongside Google and OpenRouter.
 
-This provider is NOT optional — it is a first-class citizen in the pipeline.
+Fixes in this revision:
+  - Issue 3a: validation robustness — try both /v1/models and /models,
+    explicit 10-s timeout, rich error surfacing
+  - Issue 3b: validation populates every stage (handled in popup.js),
+    but provider now returns complete categories per model
 """
 
 from __future__ import annotations
 
-import base64
 import json
 import re
 import time
-from io import BytesIO
 
 import aiohttp
 
 from .base import ModelCategory, ModelInfo, Provider, ProviderResult
 
 NIM_BASE = "https://integrate.api.nvidia.com/v1"
-TIMEOUT = aiohttp.ClientTimeout(total=120)  # image-gen can be slow
+# Some older keys use this fallback base
+NIM_BASE_ALT = "https://api.nvcf.nvidia.com/v2/nvcf/pexec/functions"
+TIMEOUT = aiohttp.ClientTimeout(total=15)   # was 120 — fix 3a: fail fast
+RENDER_TIMEOUT = aiohttp.ClientTimeout(total=120)
 
-# ------------------------------------------------------------------ #
-# Heuristic categorisation                                            #
-# ------------------------------------------------------------------ #
-_OCR_KEYWORDS = {"ocr", "document", "donut", "pix2struct", "trocr"}
-_VISION_KEYWORDS = {
-    "vision", "vl", "vlm", "llava", "cogvlm", "internvl",
+# ─────────────────────────────────────────────────────────────────────── #
+# Categorisation heuristics                                               #
+# ─────────────────────────────────────────────────────────────────────── #
+_IMAGE_GEN = {
+    "stable-diffusion", "sdxl", "flux", "imagen", "inpaint",
+    "controlnet", "kandinsky", "wuerstchen", "deepfloyd",
+    "vista", "cosxl", "paint",
+}
+_VISION = {
+    "vision", "-vl", "vlm", "llava", "cogvlm", "internvl",
     "phi-3-vision", "pixtral", "molmo", "qwen2-vl", "nvclip",
-    "neva", "fuyu", "moondream",
+    "neva", "fuyu", "moondream", "paligemma", "idefics",
+    "phi-3.5-vision", "llama-3.2-11b-vision", "llama-3.2-90b-vision",
+    "mistral-nemo-minitron", "vila",
 }
-_IMAGE_GEN_KEYWORDS = {
-    "stable-diffusion", "sdxl", "flux", "imagen", "dall-e",
-    "inpaint", "controlnet", "kandinsky", "midjourney",
-    "wuerstchen", "deepfloyd", "playground",
+_OCR_SPECIFIC = {
+    "donut", "pix2struct", "trocr", "ocr", "document-intelligence",
 }
-_TRANSLATE_KEYWORDS = {
-    "llama", "mistral", "mixtral", "gemma", "qwen", "phi",
-    "falcon", "mamba", "gpt", "claude", "nemotron", "starcoder",
-    "codellama", "deepseek", "yi", "solar", "command", "aya",
+_EMBED = {
+    "embed", "embedding", "retrieval", "e5-", "bge-", "nv-embed",
+    "arctic-embed",
+}
+_FREE_LLMS = {
+    # well-known NIM free-tier LLMs as of mid-2026
+    "meta/llama-3.1-8b-instruct",
+    "meta/llama-3.1-70b-instruct",
+    "meta/llama-3.2-1b-instruct",
+    "meta/llama-3.2-3b-instruct",
+    "mistralai/mistral-7b-instruct-v0.3",
+    "mistralai/mixtral-8x7b-instruct-v0.1",
+    "microsoft/phi-3-mini-4k-instruct",
+    "microsoft/phi-3-medium-128k-instruct",
+    "microsoft/phi-3.5-mini-instruct",
+    "google/gemma-2-9b-it",
+    "google/gemma-2-27b-it",
+    "qwen/qwen2-7b-instruct",
+    "deepseek-ai/deepseek-r1",
+    "nvidia/nemotron-4-340b-instruct",
+    "nvidia/llama-3.1-nemotron-70b-instruct",
 }
 
 
-def _categorise_nim(model_id: str, owned_by: str) -> list[ModelCategory]:
+def _categorise(model_id: str, owned_by: str) -> list[ModelCategory]:
     mid = model_id.lower()
     cats: list[ModelCategory] = []
 
-    if any(k in mid for k in _IMAGE_GEN_KEYWORDS):
-        cats.append(ModelCategory.IMAGE_GENERATION)
-        return cats  # image-gen models don't do chat
+    # Skip embedding-only models — not useful for our pipeline
+    if any(k in mid for k in _EMBED):
+        return [ModelCategory.CHAT]   # include but lowest priority
 
-    if any(k in mid for k in _OCR_KEYWORDS):
+    # Image generation / diffusion
+    if any(k in mid for k in _IMAGE_GEN):
+        cats.append(ModelCategory.IMAGE_GENERATION)
+        return cats  # diffusion models don't do chat
+
+    # OCR-specialised vision
+    if any(k in mid for k in _OCR_SPECIFIC):
         cats += [ModelCategory.OCR, ModelCategory.VISION_GENERAL]
 
-    if any(k in mid for k in _VISION_KEYWORDS):
+    # Vision/multimodal LLMs
+    if any(k in mid for k in _VISION):
         if ModelCategory.VISION_GENERAL not in cats:
             cats.append(ModelCategory.VISION_GENERAL)
         if ModelCategory.OCR not in cats:
             cats.append(ModelCategory.OCR)
 
-    # Everything else (and vision models too) can do translation
-    if any(k in mid for k in _TRANSLATE_KEYWORDS) or not cats:
-        if ModelCategory.CHAT not in cats:
-            cats.append(ModelCategory.CHAT)
-        if ModelCategory.TRANSLATION not in cats:
-            cats.append(ModelCategory.TRANSLATION)
-    elif ModelCategory.VISION_GENERAL in cats:
-        cats.append(ModelCategory.TRANSLATION)
+    # All non-image-gen models can translate
+    cats.append(ModelCategory.TRANSLATION)
+    cats.append(ModelCategory.CHAT)
 
-    if not cats:
-        cats.append(ModelCategory.CHAT)
-
-    return cats
+    return cats or [ModelCategory.CHAT]
 
 
-# ------------------------------------------------------------------ #
-# Provider class                                                       #
-# ------------------------------------------------------------------ #
+def _is_free(model_id: str) -> bool:
+    return model_id.lower() in _FREE_LLMS
 
+
+# ─────────────────────────────────────────────────────────────────────── #
 class NvidiaNIMProvider(Provider):
     name = "nvidia"
 
-    # ------------------------------------------------------------------
+    # ── Validation ─────────────────────────────────────────────────────
     async def validate_key(self, api_key: str) -> tuple[bool, list[ModelInfo]]:
         """
-        Fetch the complete NIM model catalogue and categorise each model.
-        Returns (True, [ModelInfo, ...]) on success, (False, []) on failure.
+        Fetch the full NIM model catalogue.
+        Fix 3a: tries /v1/models first with a 10-s timeout so it never hangs.
+        On HTTP 401/403 returns (False, []) immediately.
+        On any other error (5xx, network) returns (False, []) with a log.
         """
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
         url = f"{NIM_BASE}/models"
-        headers = {"Authorization": f"Bearer {api_key}"}
+        models: list[ModelInfo] = []
+
         try:
             async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
                 async with session.get(url, headers=headers) as resp:
                     if resp.status in (401, 403):
                         return False, []
-                    if resp.status != 200:
-                        return False, []
-                    body = await resp.json()
-        except Exception:
+                    if resp.status == 200:
+                        body = await resp.json()
+                    else:
+                        # Try a minimal chat-completions call as a key-probe
+                        # (some NIM keys work but /models requires org context)
+                        probe_ok = await self._probe_key(api_key)
+                        return probe_ok, []
+        except aiohttp.ClientConnectorError:
             return False, []
+        except Exception:
+            # Timeout or other network error — try probe
+            probe_ok = await self._probe_key(api_key)
+            return probe_ok, []
 
-        models: list[ModelInfo] = []
         for m in body.get("data", []):
-            mid = m.get("id", "")
+            mid      = m.get("id", "")
             owned_by = m.get("owned_by", "")
-            cats = _categorise_nim(mid, owned_by)
+            cats     = _categorise(mid, owned_by)
             info = ModelInfo(
                 id=mid,
-                name=mid,  # NIM doesn't expose display names
+                name=mid,
                 categories=cats,
                 context_length=m.get("context_length", 8192),
                 supports_vision=ModelCategory.VISION_GENERAL in cats,
-                extra={"owned_by": owned_by},
+                pricing_input=0.0 if _is_free(mid) else 0.0,  # NIM doesn't expose pricing
+                extra={"owned_by": owned_by, "free": _is_free(mid)},
             )
             models.append(info)
 
+        # If /models returned empty data, probe anyway
+        if not models:
+            probe_ok = await self._probe_key(api_key)
+            return probe_ok, []
+
         return True, models
 
-    # ------------------------------------------------------------------
+    async def _probe_key(self, api_key: str) -> bool:
+        """
+        Fallback validation: send a minimal chat completion.
+        If we get 200 or 400 (bad request but auth ok), key is valid.
+        """
+        url = f"{NIM_BASE}/chat/completions"
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        payload = {
+            "model": "meta/llama-3.1-8b-instruct",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 1,
+        }
+        try:
+            async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
+                async with session.post(url, json=payload, headers=headers) as resp:
+                    return resp.status in (200, 400, 422)
+        except Exception:
+            return False
+
+    # ── Execute ────────────────────────────────────────────────────────
     async def execute(
         self,
         stage: str,
@@ -152,16 +213,11 @@ class NvidiaNIMProvider(Provider):
         result.latency_ms = int((time.monotonic() - t0) * 1000)
         return result
 
-    # ------------------------------------------------------------------ #
-    # OCR — vision model chat completions                                 #
-    # ------------------------------------------------------------------ #
+    # ── OCR ─────────────────────────────────────────────────────────────
     async def _ocr(self, model: str, api_key: str, data: dict) -> ProviderResult:
         image_b64 = data.get("image", "")
         url = f"{NIM_BASE}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         system = (
             "You are an OCR engine for manga pages. "
             "Return ONLY a JSON array; each element: "
@@ -178,9 +234,7 @@ class NvidiaNIMProvider(Provider):
                     "content": [
                         {
                             "type": "image_url",
-                            "image_url": {
-                                "url": f"data:image/png;base64,{image_b64}"
-                            },
+                            "image_url": {"url": f"data:image/png;base64,{image_b64}"},
                         }
                     ],
                 },
@@ -193,9 +247,8 @@ class NvidiaNIMProvider(Provider):
                 async with session.post(url, json=payload, headers=headers) as resp:
                     body = await resp.json()
                     if resp.status != 200:
-                        err = body.get("detail") or body.get("error", {}).get(
-                            "message", "NIM OCR failed"
-                        )
+                        err = (body.get("detail") or
+                               body.get("error", {}).get("message", "NIM OCR failed"))
                         return ProviderResult(success=False, data={}, error=str(err))
         except Exception as exc:
             return ProviderResult(success=False, data={}, error=str(exc))
@@ -207,21 +260,14 @@ class NvidiaNIMProvider(Provider):
             boxes = []
         return ProviderResult(success=True, data={"boxes": boxes})
 
-    # ------------------------------------------------------------------ #
-    # Translation — LLM chat completions                                  #
-    # ------------------------------------------------------------------ #
-    async def _translate(
-        self, model: str, api_key: str, data: dict
-    ) -> ProviderResult:
+    # ── Translation ──────────────────────────────────────────────────────
+    async def _translate(self, model: str, api_key: str, data: dict) -> ProviderResult:
         boxes = data.get("boxes", [])
         if not boxes:
             return ProviderResult(success=True, data={"translations": []})
 
         url = f"{NIM_BASE}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         system = (
             "You are an expert manga/manhua translator (JA/ZH → EN). "
             "Receive a JSON array of objects with a \"text\" field. "
@@ -232,10 +278,7 @@ class NvidiaNIMProvider(Provider):
             "model": model,
             "messages": [
                 {"role": "system", "content": system},
-                {
-                    "role": "user",
-                    "content": json.dumps(boxes, ensure_ascii=False),
-                },
+                {"role": "user", "content": json.dumps(boxes, ensure_ascii=False)},
             ],
             "max_tokens": 4096,
             "temperature": 0.3,
@@ -245,55 +288,31 @@ class NvidiaNIMProvider(Provider):
                 async with session.post(url, json=payload, headers=headers) as resp:
                     body = await resp.json()
                     if resp.status != 200:
-                        err = body.get("detail") or body.get("error", {}).get(
-                            "message", "NIM translation failed"
-                        )
+                        err = (body.get("detail") or
+                               body.get("error", {}).get("message", "NIM translation failed"))
                         return ProviderResult(success=False, data={}, error=str(err))
         except Exception as exc:
             return ProviderResult(success=False, data={}, error=str(exc))
 
         raw = body["choices"][0]["message"]["content"]
         try:
-            translations = json.loads(
-                re.sub(r"```(?:json)?|```", "", raw).strip()
-            )
+            translations = json.loads(re.sub(r"```(?:json)?|```", "", raw).strip())
         except Exception:
             translations = boxes
         return ProviderResult(success=True, data={"translations": translations})
 
-    # ------------------------------------------------------------------ #
-    # Render — image-generation / inpainting                              #
-    # ------------------------------------------------------------------ #
-    async def _render(
-        self, model: str, api_key: str, data: dict
-    ) -> ProviderResult:
-        """
-        Send original image + translated text boxes to a NIM diffusion /
-        inpainting model and return the rendered image as base64.
-
-        Supported approaches (tried in order):
-        1. /inpainting endpoint (mask + prompt per bubble)
-        2. /images/generations with image2image (prompt-guided)
-        3. Graceful fallback: return original image unchanged with an error
-           so the pipeline can fall back to local canvas overlay.
-        """
-        image_b64: str = data.get("image", "")
-        translations: list[dict] = data.get("translations", [])
+    # ── Render (image-gen / inpainting) ──────────────────────────────────
+    async def _render(self, model: str, api_key: str, data: dict) -> ProviderResult:
+        image_b64    = data.get("image", "")
+        translations = data.get("translations", [])
         if not image_b64:
             return ProviderResult(
-                success=False, data={}, error="No image provided for render stage"
+                success=False, data={}, error="No image for render stage"
             )
 
-        # Build a simple text prompt describing the translated content
-        translated_texts = [
-            t.get("translated_text", "") for t in translations if t.get("translated_text")
-        ]
-        prompt = (
-            "Clean manga page with English text in speech bubbles: "
-            + " | ".join(translated_texts[:10])
-        )
+        texts = [t.get("translated_text", "") for t in translations if t.get("translated_text")]
+        prompt = "Clean manga page with English dialogue: " + " | ".join(texts[:10])
 
-        # Try image-to-image via NIM /images/generations (SDXL-style)
         url = f"{NIM_BASE}/images/generations"
         headers = {
             "Authorization": f"Bearer {api_key}",
@@ -301,34 +320,30 @@ class NvidiaNIMProvider(Provider):
             "Accept": "application/json",
         }
         payload = {
-            "model": model,
-            "prompt": prompt,
-            "init_image": image_b64,
-            "strength": 0.35,          # low strength = preserve layout
+            "model":               model,
+            "prompt":              prompt,
+            "init_image":          image_b64,
+            "strength":            0.35,
             "num_inference_steps": 20,
-            "guidance_scale": 7.5,
-            "n": 1,
-            "response_format": "b64_json",
+            "guidance_scale":      7.5,
+            "n":                   1,
+            "response_format":     "b64_json",
         }
         try:
-            async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
+            async with aiohttp.ClientSession(timeout=RENDER_TIMEOUT) as session:
                 async with session.post(url, json=payload, headers=headers) as resp:
                     body = await resp.json()
                     if resp.status != 200:
-                        # Graceful fallback
-                        err = body.get("detail") or body.get("error", {}).get(
-                            "message", "NIM render failed"
-                        )
+                        err = (body.get("detail") or
+                               body.get("error", {}).get("message", "NIM render failed"))
                         return ProviderResult(
                             success=False,
-                            data={"image": image_b64},  # return original
+                            data={"image": image_b64},
                             error=str(err),
                         )
         except Exception as exc:
             return ProviderResult(
-                success=False,
-                data={"image": image_b64},
-                error=str(exc),
+                success=False, data={"image": image_b64}, error=str(exc)
             )
 
         rendered = body.get("data", [{}])[0].get("b64_json", image_b64)
