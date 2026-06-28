@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MangaStream</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="header">
+    <span class="logo">&#x6f2b;&#x753b; MangaStream</span>
+    <span id="statusDot" class="dot off" title="Backend"></span>
+  </header>
+
+  <!-- MAIN TOGGLE -->
+  <section class="controls">
+    <button id="toggleBtn" class="btn primary">&#9654; Start Translation</button>
+    <button id="testBtn" class="btn secondary">&#10003; Test Backend</button>
+  </section>
+
+  <!-- API KEYS -->
+  <details open>
+    <summary>API Keys</summary>
+    <div class="provider-block">
+      <label>Google AI Studio</label>
+      <div class="key-row">
+        <input id="key_google" type="password" placeholder="AIza..." />
+        <button class="btn validate" data-provider="google">Validate</button>
+      </div>
+      <span class="key-status" id="status_google"></span>
+    </div>
+    <div class="provider-block">
+      <label>OpenRouter</label>
+      <div class="key-row">
+        <input id="key_openrouter" type="password" placeholder="sk-or-..." />
+        <button class="btn validate" data-provider="openrouter">Validate</button>
+      </div>
+      <span class="key-status" id="status_openrouter"></span>
+    </div>
+    <div class="provider-block">
+      <label>NVIDIA NIM</label>
+      <div class="key-row">
+        <input id="key_nvidia" type="password" placeholder="nvapi-..." />
+        <button class="btn validate" data-provider="nvidia">Validate</button>
+      </div>
+      <span class="key-status" id="status_nvidia"></span>
+    </div>
+  </details>
+
+  <!-- PIPELINE BUILDER -->
+  <details open>
+    <summary>Pipeline</summary>
+    <div class="pipeline-stage">
+      <div class="stage-header">
+        <label><input type="checkbox" id="ocr_enabled" checked /> OCR</label>
+      </div>
+      <select id="ocr_provider"><option value="google">Google</option><option value="openrouter">OpenRouter</option><option value="nvidia">NVIDIA NIM</option></select>
+      <select id="ocr_model"><option value="">— validate key first —</option></select>
+    </div>
+    <div class="pipeline-stage required">
+      <div class="stage-header">
+        <label><span class="badge">REQUIRED</span> Translation</label>
+      </div>
+      <select id="trans_provider"><option value="google">Google</option><option value="openrouter">OpenRouter</option><option value="nvidia">NVIDIA NIM</option></select>
+      <select id="trans_model"><option value="">— validate key first —</option></select>
+    </div>
+    <div class="pipeline-stage">
+      <div class="stage-header">
+        <label><input type="checkbox" id="render_enabled" /> Render (NIM / Local)</label>
+      </div>
+      <select id="render_provider"><option value="local">Local (fast)</option><option value="nvidia">NVIDIA NIM</option></select>
+      <select id="render_model"><option value="">— local overlay —</option></select>
+    </div>
+  </details>
+
+  <!-- PRESETS -->
+  <details>
+    <summary>Presets</summary>
+    <div class="presets">
+      <button class="btn preset" data-preset="free">Free Tier</button>
+      <button class="btn preset" data-preset="quality">Quality</button>
+      <button class="btn preset" data-preset="fast">Fast</button>
+      <button class="btn preset" data-preset="nim">NVIDIA NIM</button>
+    </div>
+  </details>
+
+  <!-- ADVANCED -->
+  <details>
+    <summary>Advanced</summary>
+    <label>Backend URL
+      <input id="backendUrl" type="text" value="http://localhost:8765" />
+    </label>
+    <label>WS Timeout (min)
+      <input id="inactivityMinutes" type="number" value="15" min="1" max="120" />
+    </label>
+  </details>
+
+  <footer>
+    <button id="saveBtn" class="btn primary full">Save Settings</button>
+    <span id="saveMsg" class="save-msg"></span>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>

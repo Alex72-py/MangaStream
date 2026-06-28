@@ -1,0 +1,93 @@
+/* MangaStream v2 popup styles */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  font-family: system-ui, sans-serif;
+  font-size: 13px;
+  width: 320px;
+  background: #0f0f14;
+  color: #e2e2e8;
+  padding-bottom: 8px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px 8px;
+  background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+  border-bottom: 1px solid #2a2a3e;
+}
+.logo { font-weight: 700; font-size: 15px; letter-spacing: .5px; color: #a78bfa; }
+
+.dot {
+  width: 10px; height: 10px; border-radius: 50%;
+  display: inline-block;
+}
+.dot.on  { background: #34d399; box-shadow: 0 0 6px #34d399; }
+.dot.off { background: #6b7280; }
+
+.controls {
+  display: flex; gap: 6px; padding: 10px 12px;
+}
+
+.btn {
+  cursor: pointer; border: none; border-radius: 6px;
+  padding: 7px 12px; font-size: 12px; font-weight: 600;
+  transition: filter .15s;
+}
+.btn:hover { filter: brightness(1.15); }
+
+.btn.primary { background: #7c3aed; color: #fff; flex: 1; }
+.btn.primary.active { background: #dc2626; }
+.btn.secondary { background: #1f2937; color: #9ca3af; }
+.btn.validate  { background: #064e3b; color: #6ee7b7; padding: 5px 10px; font-size: 11px; }
+.btn.preset    { background: #1e1b4b; color: #a5b4fc; flex: 1; font-size: 11px; padding: 5px 8px; }
+.btn.full      { width: 100%; }
+
+details {
+  border-top: 1px solid #1f2937;
+}
+details summary {
+  cursor: pointer; padding: 8px 14px;
+  font-weight: 600; font-size: 11px; text-transform: uppercase;
+  letter-spacing: .8px; color: #6b7280;
+  user-select: none;
+}
+details summary:hover { color: #a78bfa; }
+details[open] summary { color: #a78bfa; }
+
+.provider-block {
+  padding: 6px 14px 10px;
+}
+.provider-block label { font-size: 11px; color: #9ca3af; display: block; margin-bottom: 4px; }
+.key-row { display: flex; gap: 6px; }
+.key-row input { flex: 1; }
+.key-status { font-size: 10px; color: #6b7280; display: block; margin-top: 3px; }
+
+input[type="text"],
+input[type="password"],
+input[type="number"],
+select {
+  background: #1f2937; color: #e2e2e8;
+  border: 1px solid #374151; border-radius: 5px;
+  padding: 5px 8px; font-size: 12px; width: 100%;
+}
+select { margin-top: 4px; }
+
+.pipeline-stage {
+  padding: 8px 14px;
+  border-left: 3px solid #1f2937;
+  margin: 4px 10px;
+  border-radius: 0 4px 4px 0;
+}
+.pipeline-stage.required { border-left-color: #7c3aed; }
+.stage-header { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.badge { background: #7c3aed; color: #fff; padding: 1px 5px; border-radius: 3px; font-size: 9px; }
+
+.presets { display: flex; gap: 5px; padding: 6px 12px 10px; flex-wrap: wrap; }
+
+footer {
+  padding: 8px 12px 2px;
+}
+.save-msg { display: block; text-align: center; font-size: 11px; color: #34d399; margin-top: 4px; }

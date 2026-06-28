@@ -1,23 +1,21 @@
 {
   "manifest_version": 3,
   "name": "MangaStream — Live Manga/Manhua Translator",
-  "version": "1.0.0",
-  "description": "Live, in-memory Japanese/Chinese -> English translation of manga & manhua images on any website. Bring your own model (Google AI Studio, OpenRouter, NVIDIA NIM).",
+  "version": "2.0.0",
+  "description": "Live in-memory JA/ZH → EN manga translation. BYOM: Google AI Studio, OpenRouter, NVIDIA NIM. Multi-stage pipeline: OCR → Translation → Render.",
   "permissions": ["storage", "activeTab", "scripting"],
-  "host_permissions": ["<all_urls>"],
+  "host_permissions": ["<all_urls>", "ws://localhost:*", "ws://127.0.0.1:*"],
+  "background": {
+    "service_worker": "background.js"
+  },
   "action": {
-    "default_popup": "popup.html",
+    "default_popup": "popup/popup.html",
     "default_title": "MangaStream",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     }
-  },
-  "icons": {
-    "16": "icons/icon16.png",
-    "48": "icons/icon48.png",
-    "128": "icons/icon128.png"
   },
   "content_scripts": [
     {
@@ -26,8 +24,5 @@
       "css": ["content.css"],
       "run_at": "document_idle"
     }
-  ],
-  "background": {
-    "service_worker": "background.js"
-  }
+  ]
 }
